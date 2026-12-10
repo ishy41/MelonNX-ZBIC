@@ -10,9 +10,11 @@
   </p>
   <p align="center">
     MeloNX is an iOS Nintendo Switch emulator based on Ryujinx, written primarily in C# and Swift. Designed to bring accurate performance and a user-friendly interface to iOS, MeloNX makes Switch games accessible on Apple devices.
-    Developed from the ground up, MeloNX is open-source and available on Github under the <a href="LICENSE.txt" target="_blank">GPLv3 license</a>.
+    Developed from the ground up, MeloNX is open-source and available on Github under the <a href="LICENSE.txt" target="_blank">AGPLv3 or later</a>.
   </p>
 </body>
+
+[ZBIC build and compatibility notes](docs/zbic.md)
 
 # FAQ
 

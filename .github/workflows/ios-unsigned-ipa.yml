@@ -1,10 +1,11 @@
 name: iOS unsigned IPA
-run-name: iOS unsigned IPA (${{ github.ref_name }})
+run-name: MeloNX ZBIC unsigned IPA (${{ github.ref_name }})
 
 on:
   workflow_dispatch:
   push:
     branches:
+      - zbic-ios
       - XC-ios-ht
       - main
       - master
@@ -15,6 +16,7 @@ on:
       - "nuget.config"
       - "src/**"
       - "distribution/ios/**"
+      - "distribution/native/zbic/**"
 
 permissions:
   contents: read
@@ -34,7 +36,7 @@ env:
 jobs:
   build:
     name: Build unsigned IPA
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 90
 
     steps:
@@ -46,23 +48,17 @@ jobs:
         uses: actions/checkout@v4
         with:
           lfs: true
+          persist-credentials: false
 
-      - name: Select Xcode
+      - name: Check Xcode and the iOS SDK
         run: |
-          set -euo pipefail
-          selected_xcode="$(find /Applications -maxdepth 1 -name 'Xcode*.app' -print | sort -V | tail -n 1)"
-          if [ -z "$selected_xcode" ]; then
-            echo "No Xcode installation found" >&2
-            exit 1
-          fi
-          sudo xcode-select -s "$selected_xcode/Contents/Developer"
-          echo "Selected Xcode: $selected_xcode"
           xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          global-json-file: global.json
+          dotnet-version: '8.0.x'
 
       - name: Cache NuGet packages
         uses: actions/cache@v4
@@ -72,8 +68,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nuget-
 
-      - name: Install .NET iOS workload
-        run: dotnet workload install ios
+      - name: Run NSO loader tests
+        run: dotnet test src/Ryujinx.Tests/Ryujinx.Tests.csproj -c Release --filter FullyQualifiedName~NsoExecutableTests
 
       - name: Resolve Swift packages
         run: |
@@ -86,10 +82,7 @@ jobs:
       - name: Build unsigned app
         run: |
           set -euo pipefail
-          libdeps="$PWD/build/libdeps"
           mkdir -p build
-          ln -sfn "$PWD/src/MeloNX/MeloNX/Dependencies/Dynamic Libraries" "$libdeps"
-          rm -rf "$RESULT_BUNDLE_PATH"
           xcodebuild \
             -project "$XCODE_PROJECT" \
             -scheme "$XCODE_SCHEME" \
@@ -98,15 +91,26 @@ jobs:
             -destination "generic/platform=iOS" \
             -derivedDataPath "$DERIVED_DATA_PATH" \
             -resultBundlePath "$RESULT_BUNDLE_PATH" \
-            clean build \
+            build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
-            AD_HOC_CODE_SIGNING_ALLOWED=YES \
-            ONLY_ACTIVE_ARCH=NO \
-            "LIBRARY_SEARCH_PATHS=\$(inherited) $libdeps" \
-            "OTHER_LDFLAGS=\$(inherited) $libdeps/Ryujinx.Headless.SDL2.dylib"
+            ONLY_ACTIVE_ARCH=NO 2>&1 | tee build/xcodebuild.log
+
+      - name: Verify and package unsigned IPA
+        run: |
+          bash distribution/ios/package-ipa.sh \
+            "$DERIVED_DATA_PATH/Build/Products/${XCODE_CONFIGURATION}-iphoneos/MeloNX.app" "$IPA_OUTPUT_DIR"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeloNX-ZBIC-unsigned-ipa
+          path: |
+            ${{ env.IPA_OUTPUT_DIR }}/MeloNX-ZBIC-unsigned.ipa
+            ${{ env.IPA_OUTPUT_DIR }}/MeloNX-ZBIC-signing-entitlements.plist
+          if-no-files-found: error
 
       - name: Collect Xcode diagnostics
         if: failure()
@@ -124,52 +128,12 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: MeloNX-xcode-diagnostics
+          name: MeloNX-ZBIC-xcode-diagnostics
           path: |
             ${{ env.RESULT_BUNDLE_PATH }}
             build/diagnostics
+            build/xcodebuild.log
           if-no-files-found: warn
-
-      - name: Package unsigned IPA
-        run: |
-          set -euo pipefail
-          app_path="$(find "$DERIVED_DATA_PATH/Build/Products/${XCODE_CONFIGURATION}-iphoneos" -maxdepth 1 -name 'MeloNX.app' -type d -print -quit)"
-          if [ -z "$app_path" ]; then
-            echo "MeloNX.app was not produced" >&2
-            exit 1
-          fi
-
-          ryujinx_dylib="$PWD/src/MeloNX/MeloNX/Dependencies/Dynamic Libraries/Ryujinx.Headless.SDL2.dylib"
-          if [ ! -f "$ryujinx_dylib" ]; then
-            ryujinx_dylib="$(find "$PWD/src/Ryujinx.Headless.SDL2" "$PWD/src/MeloNX/MeloNX/Dependencies" -name 'Ryujinx.Headless.SDL2.dylib' -type f -print -quit)"
-          fi
-          if [ -z "$ryujinx_dylib" ] || [ ! -f "$ryujinx_dylib" ]; then
-            echo "Ryujinx.Headless.SDL2.dylib was not produced" >&2
-            exit 1
-          fi
-
-          mkdir -p "$app_path/Frameworks"
-          ditto "$ryujinx_dylib" "$app_path/Frameworks/Ryujinx.Headless.SDL2.dylib"
-          chmod 755 "$app_path/Frameworks/Ryujinx.Headless.SDL2.dylib"
-          test -f "$app_path/Frameworks/Ryujinx.Headless.SDL2.dylib"
-
-          rm -rf "$IPA_OUTPUT_DIR"
-          mkdir -p "$IPA_OUTPUT_DIR/Payload"
-          ditto "$app_path" "$IPA_OUTPUT_DIR/Payload/MeloNX.app"
-          test -f "$IPA_OUTPUT_DIR/Payload/MeloNX.app/Frameworks/Ryujinx.Headless.SDL2.dylib"
-          ditto "$PWD/src/MeloNX/MeloNX/MeloNX.entitlements" "$IPA_OUTPUT_DIR/MeloNX-signing-entitlements.plist"
-          /usr/libexec/PlistBuddy -c "Print :com.apple.developer.wifi-aware" "$IPA_OUTPUT_DIR/MeloNX-signing-entitlements.plist"
-          (cd "$IPA_OUTPUT_DIR" && zip -qry MeloNX-unsigned.ipa Payload)
-          du -sh "$IPA_OUTPUT_DIR/MeloNX-unsigned.ipa"
-
-      - name: Upload unsigned IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: MeloNX-unsigned-ipa
-          path: |
-            ${{ env.IPA_OUTPUT_DIR }}/MeloNX-unsigned.ipa
-            ${{ env.IPA_OUTPUT_DIR }}/MeloNX-signing-entitlements.plist
-          if-no-files-found: error
 
       - name: Report duration
         if: always()

@@ -17,8 +17,12 @@ fi
 test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = 'com.ishy41.MeloNX-ZBIC'
 test "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" = 'MeloNX ZBIC'
 test ! -e "$app/embedded.mobileprovision"
-xcrun lipo -verify_arch arm64 "$app/MeloNX"
-xcrun lipo -verify_arch arm64 "$embedded"
+if ! test -s "$app/Assets.car"; then
+    echo "The iOS asset catalog was not built" >&2
+    exit 1
+fi
+xcrun lipo "$app/MeloNX" -verify_arch arm64
+xcrun lipo "$embedded" -verify_arch arm64
 xcrun vtool -show-build "$embedded" | grep -E 'platform[[:space:]]+IOS$'
 xcrun otool -L "$app/MeloNX" | grep -F "@rpath/$dylib"
 shasum -a 256 "$embedded"
