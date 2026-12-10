@@ -4,7 +4,7 @@
       <img src="https://git.ryujinx.app/melonx/emu/-/raw/XC-ios-ht/src/MeloNX/MeloNX/Assets/Assets.xcassets/AppIcon.appiconset/nxgradientpng.png?ref_type=heads" alt="MeloNX Logo" width="120">
     </a>
   </p>
-  <h1 align="center">MeloNX</h1>
+  <h1 align="center">MeloNX ZBIC</h1>
   <p align="center">
     MeloNX enables Nintendo Switch game emulation on iOS using Ryujinx as a base.
   </p>

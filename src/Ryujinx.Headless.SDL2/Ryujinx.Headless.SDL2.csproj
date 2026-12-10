@@ -17,6 +17,26 @@
     <OptimizationPreference>Speed</OptimizationPreference>
   </PropertyGroup>
 
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'ios-arm64'">
+    <DirectPInvoke Include="ryujinx_zbic" />
+  </ItemGroup>
+
+  <Target Name="AddIosZbicLibrary" BeforeTargets="SetupOSSpecificProps" Condition="'$(RuntimeIdentifier)' == 'ios-arm64'">
+    <PropertyGroup>
+      <ZbicSources>$(MSBuildProjectDirectory)/../../distribution/native/zbic</ZbicSources>
+      <ZbicArchive>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)libryujinx_zbic.a', '$(MSBuildProjectDirectory)'))</ZbicArchive>
+    </PropertyGroup>
+    <ItemGroup>
+      <NativeLibrary Include="$(ZbicArchive)" />
+      <ZbicInputs Include="$(ZbicSources)/build.sh;$(ZbicSources)/zbic.c;$(ZbicSources)/zbic_counts.h;$(ZbicSources)/zstd-zbic.patch" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="BuildIosZbicLibrary" BeforeTargets="LinkNative" DependsOnTargets="AddIosZbicLibrary"
+          Condition="'$(RuntimeIdentifier)' == 'ios-arm64'" Inputs="@(ZbicInputs)" Outputs="$(ZbicArchive)">
+    <Exec Command="bash &quot;$(ZbicSources)/build.sh&quot; ios-arm64 &quot;$(ZbicArchive)&quot;" />
+  </Target>
+
 <PropertyGroup>
   <!-- <StripSymbols>false</StripSymbols>  -->
   <!-- <IlcGenerateDebugInfo>true</IlcGenerateDebugInfo> -->
@@ -58,6 +78,7 @@
                  Condition=" $(RuntimeIdentifier.Contains('simulator')) "/>
       <LinkerArg Include="-isysroot %22$(XCodePath)Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk%22"
                  Condition=" !$(RuntimeIdentifier.Contains('simulator')) "/>
+      <LinkerArg Include="-miphoneos-version-min=15.0" Condition="'$(RuntimeIdentifier)' == 'ios-arm64'" />
     </ItemGroup>
 
   </Target>

@@ -9,9 +9,9 @@
 // https://help.apple.com/xcode/#/dev745c5c974
 
 VERSION = 2.3
+PRODUCT_BUNDLE_IDENTIFIER = com.ishy41.MeloNX-ZBIC
 
 DEVELOPMENT_TEAM[config=Archive] = XYZ0123456
-PRODUCT_BUNDLE_IDENTIFIER[config=Archive] = com.stossy11.MeloNX
 CODE_SIGN_IDENTITY[config=Archive]  = -
 DEVELOPMENT_TEAM[config=Archive] = XYZ0123456
 CODE_SIGN_STYLE[config=Archive] = Manual

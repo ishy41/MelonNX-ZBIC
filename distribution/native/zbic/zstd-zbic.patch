@@ -1,0 +1,22 @@
+--- zstddeclib.c
++++ zstddeclib.c
+@@ -3496,2 +3496,4 @@
+
++#include "zbic_counts.h"
++
+ /* Avoids the FORCE_INLINE of the _body() function. */
+@@ -3501,3 +3503,3 @@
+ {
+-    return FSE_readNCount_body(normalizedCounter, maxSVPtr, tableLogPtr, headerBuffer, hbSize);
++    return ZBIC_readCounts(normalizedCounter, maxSVPtr, tableLogPtr, headerBuffer, hbSize);
+ }
+@@ -3509,3 +3511,3 @@
+ {
+-    return FSE_readNCount_body(normalizedCounter, maxSVPtr, tableLogPtr, headerBuffer, hbSize);
++    return ZBIC_readCounts(normalizedCounter, maxSVPtr, tableLogPtr, headerBuffer, hbSize);
+ }
+@@ -4471,3 +4473,3 @@
+ /* All magic numbers are supposed read/written to/from files/memory using little-endian convention */
+-#define ZSTD_MAGICNUMBER            0xFD2FB528    /* valid since v0.8.0 */
++#define ZSTD_MAGICNUMBER            0x4349425A    /* Nintendo Switch ZBIC */
+ #define ZSTD_MAGIC_DICTIONARY       0xEC30A437    /* valid since v0.7.0 */

@@ -24,6 +24,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="K4os.Compression.LZ4" />
     <PackageReference Include="LibHac" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
     <PackageReference Include="MsgPack.Cli" />
@@ -39,5 +40,26 @@
   <ItemGroup>
     <EmbeddedResource Include="Homebrew.npdm" />
   </ItemGroup>
+
+  <!-- iOS links the decoder statically from Ryujinx.Headless.SDL2. Host builds
+       use a shared library next to the managed assembly. -->
+  <PropertyGroup Condition="'$(BuildZbicHost)' != 'false' and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == '$(NETCoreSdkRuntimeIdentifier)')">
+    <ZbicHostMode Condition="$([MSBuild]::IsOSPlatform('OSX'))">macos</ZbicHostMode>
+    <ZbicHostMode Condition="$([MSBuild]::IsOSPlatform('Linux'))">linux</ZbicHostMode>
+    <ZbicHostName Condition="'$(ZbicHostMode)' == 'macos'">libryujinx_zbic.dylib</ZbicHostName>
+    <ZbicHostName Condition="'$(ZbicHostMode)' == 'linux'">libryujinx_zbic.so</ZbicHostName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(ZbicHostName)' != ''">
+    <ZbicSources>$(MSBuildProjectDirectory)/../../distribution/native/zbic</ZbicSources>
+    <ZbicHostLibrary>$(BaseIntermediateOutputPath)zbic/$(NETCoreSdkRuntimeIdentifier)/$(ZbicHostName)</ZbicHostLibrary>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ZbicHostName)' != ''">
+    <ZbicInputs Include="$(ZbicSources)/build.sh;$(ZbicSources)/zbic.c;$(ZbicSources)/zbic_counts.h;$(ZbicSources)/zstd-zbic.patch" />
+    <Content Include="$(ZbicHostLibrary)" Link="$(ZbicHostName)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildHostZbic" BeforeTargets="GetCopyToOutputDirectoryItems;CopyFilesToOutputDirectory"
+          Condition="'$(ZbicHostName)' != ''" Inputs="@(ZbicInputs)" Outputs="$(ZbicHostLibrary)">
+    <Exec Command="bash &quot;$(ZbicSources)/build.sh&quot; $(ZbicHostMode) &quot;$(ZbicHostLibrary)&quot;" />
+  </Target>
 
 </Project>

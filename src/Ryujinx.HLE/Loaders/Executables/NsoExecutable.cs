@@ -1,9 +1,14 @@
+using K4os.Compression.LZ4;
+using LibHac.Common;
 using LibHac.Common.FixedArrays;
 using LibHac.Fs;
 using LibHac.Loader;
-using LibHac.Tools.FsSystem;
 using Ryujinx.Common.Logging;
+using Ryujinx.HLE.HOS.Kernel.Memory;
 using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -11,6 +16,9 @@ namespace Ryujinx.HLE.Loaders.Executables
 {
     partial class NsoExecutable : IExecutable
     {
+        private const uint NsoMagic = 0x304f534e; // NSO0
+        private const NsoHeader.Flag UseZbicCompression = (NsoHeader.Flag)(1 << 7);
+
         public byte[] Program { get; }
         public Span<byte> Text => Program.AsSpan((int)TextOffset, (int)TextSize);
         public Span<byte> Ro => Program.AsSpan((int)RoOffset, (int)RoSize);
@@ -19,7 +27,7 @@ namespace Ryujinx.HLE.Loaders.Executables
         public uint TextOffset { get; }
         public uint RoOffset { get; }
         public uint DataOffset { get; }
-        public uint BssOffset => DataOffset + (uint)Data.Length;
+        public uint BssOffset => DataOffset + DataSize;
 
         public uint TextSize { get; }
         public uint RoSize { get; }
@@ -38,53 +46,152 @@ namespace Ryujinx.HLE.Loaders.Executables
 
         public NsoExecutable(IStorage inStorage, string name = null)
         {
-            NsoReader reader = new();
-
-            reader.Initialize(inStorage.AsFile(OpenMode.Read)).ThrowIfFailure();
-
-            TextOffset = reader.Header.Segments[0].MemoryOffset;
-            RoOffset = reader.Header.Segments[1].MemoryOffset;
-            DataOffset = reader.Header.Segments[2].MemoryOffset;
-            BssSize = reader.Header.BssSize;
-
-            reader.GetSegmentSize(NsoReader.SegmentType.Data, out uint uncompressedSize).ThrowIfFailure();
-
-            Program = new byte[DataOffset + uncompressedSize];
-
-            TextSize = DecompressSection(reader, NsoReader.SegmentType.Text, TextOffset);
-            RoSize = DecompressSection(reader, NsoReader.SegmentType.Ro, RoOffset);
-            DataSize = DecompressSection(reader, NsoReader.SegmentType.Data, DataOffset);
-
             Name = name;
-            BuildId = reader.Header.ModuleId;
+            NsoHeader header = default;
+            Span<byte> headerBytes = SpanHelpers.AsByteSpan(ref header);
+            inStorage.GetSize(out long fileSize).ThrowIfFailure();
+            if (fileSize < headerBytes.Length)
+            {
+                throw InvalidNso("truncated header");
+            }
+            inStorage.Read(0, headerBytes).ThrowIfFailure();
+            if (header.Magic != NsoMagic)
+            {
+                throw InvalidNso("missing NSO0 magic");
+            }
+
+            TextOffset = header.TextMemoryOffset;
+            RoOffset = header.RoMemoryOffset;
+            DataOffset = header.DataMemoryOffset;
+            TextSize = header.TextSize;
+            RoSize = header.RoSize;
+            DataSize = header.DataSize;
+            BssSize = header.BssSize;
+            BuildId = header.ModuleId;
+
+            ulong imageSize = (ulong)DataOffset + DataSize;
+            if (imageSize > (ulong)Array.MaxLength || imageSize + BssSize > uint.MaxValue - (KPageTableBase.PageSize - 1))
+            {
+                throw InvalidNso("image or BSS exceeds the mapped address range");
+            }
+
+            Span<uint> storedSizes = stackalloc uint[NsoHeader.SegmentCount];
+            ulong memoryEnd = 0;
+            bool useZbic = (header.Flags & UseZbicCompression) != 0;
+            for (int index = 0; index < storedSizes.Length; index++)
+            {
+                NsoHeader.SegmentHeader segment = header.Segments[index];
+                ulong segmentEnd = (ulong)segment.MemoryOffset + segment.Size;
+                if (segmentEnd > imageSize || (segment.Size != 0 && segment.MemoryOffset < memoryEnd))
+                {
+                    throw InvalidNso($"{(NsoReader.SegmentType)index} segment overlaps another segment or exceeds the image");
+                }
+                if (segment.Size != 0)
+                {
+                    memoryEnd = segmentEnd;
+                }
+
+                bool compressed = IsCompressed(header.Flags, index);
+                uint storedSize = compressed ? header.CompressedSizes[index] : segment.Size;
+                ulong fileEnd = (ulong)segment.FileOffset + storedSize;
+                if (storedSize > Array.MaxLength || fileEnd > (ulong)fileSize ||
+                    (storedSize != 0 && segment.FileOffset < headerBytes.Length) ||
+                    (storedSize == 0 && segment.Size != 0) ||
+                    (compressed && !useZbic && storedSize > segment.Size))
+                {
+                    throw InvalidNso($"invalid {(NsoReader.SegmentType)index} segment file range or stored size");
+                }
+                for (int previous = 0; previous < index && storedSize != 0; previous++)
+                {
+                    uint previousStart = header.Segments[previous].FileOffset;
+                    if (storedSizes[previous] != 0 && previousStart < fileEnd &&
+                        segment.FileOffset < (ulong)previousStart + storedSizes[previous])
+                    {
+                        throw InvalidNso($"{(NsoReader.SegmentType)index} segment overlaps another segment in the file");
+                    }
+                }
+                storedSizes[index] = storedSize;
+            }
+
+            Program = new byte[(int)imageSize];
+            for (int index = 0; index < storedSizes.Length; index++)
+            {
+                ReadSection(inStorage, ref header, index, (int)storedSizes[index], useZbic);
+            }
 
             PrintRoSectionInfo();
         }
 
-        private uint DecompressSection(NsoReader reader, NsoReader.SegmentType segmentType, uint offset)
+        private static bool IsCompressed(NsoHeader.Flag flags, int index)
         {
-            reader.GetSegmentSize(segmentType, out uint uncompressedSize).ThrowIfFailure();
+            return ((uint)flags & (1u << index)) != 0;
+        }
 
-            var span = Program.AsSpan((int)offset, (int)uncompressedSize);
+        private void ReadSection(IStorage storage, ref NsoHeader header, int index, int storedSize, bool useZbic)
+        {
+            NsoHeader.SegmentHeader segment = header.Segments[index];
+            Span<byte> output = Program.AsSpan((int)segment.MemoryOffset, (int)segment.Size);
+            if (IsCompressed(header.Flags, index) && storedSize != 0)
+            {
+                byte[] source = GC.AllocateUninitializedArray<byte>(storedSize);
+                storage.Read(segment.FileOffset, source).ThrowIfFailure();
+                bool decoded;
+                try
+                {
+                    decoded = useZbic
+                        ? ZbicDecoder.TryDecompress(source, output)
+                        : LZ4Codec.Decode(source, output) == output.Length;
+                }
+                catch (DllNotFoundException exception) when (useZbic)
+                {
+                    throw new NotSupportedException("This build does not include the native NSO ZBIC decoder.", exception);
+                }
 
-            reader.ReadSegment(segmentType, span).ThrowIfFailure();
+                if (!decoded)
+                {
+                    throw InvalidNso($"{(NsoReader.SegmentType)index} segment has invalid {(useZbic ? "ZBIC" : "LZ4")} data or an incorrect decoded size");
+                }
+            }
+            else if (!output.IsEmpty)
+            {
+                storage.Read(segment.FileOffset, output).ThrowIfFailure();
+            }
 
-            return uncompressedSize;
+            if (((uint)header.Flags & (8u << index)) != 0)
+            {
+                Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+                SHA256.HashData(output, hash);
+                if (!hash.SequenceEqual(header.SegmentHashes[index].ItemsRo))
+                {
+                    throw InvalidNso($"{(NsoReader.SegmentType)index} segment SHA-256 does not match the header");
+                }
+            }
+        }
+
+        private InvalidDataException InvalidNso(string reason)
+        {
+            return new InvalidDataException($"Invalid NSO '{Name ?? "unnamed"}': {reason}.");
         }
 
         private void PrintRoSectionInfo()
         {
-            string rawTextBuffer = Encoding.ASCII.GetString(Ro);
+            if (Logger.Info == null)
+            {
+                return;
+            }
+
+            ReadOnlySpan<byte> ro = Ro;
+            string rawTextBuffer = Encoding.ASCII.GetString(ro);
             StringBuilder stringBuilder = new();
 
             string modulePath = null;
 
-            if (BitConverter.ToInt32(Ro[..4]) == 0)
+            if (ro.Length >= 8 && BinaryPrimitives.ReadInt32LittleEndian(ro) == 0)
             {
-                int length = BitConverter.ToInt32(Ro.Slice(4, 4));
-                if (length > 0)
+                int length = BinaryPrimitives.ReadInt32LittleEndian(ro[4..]);
+                if (length > 0 && length <= ro.Length - 8)
                 {
-                    modulePath = Encoding.UTF8.GetString(Ro.Slice(8, length));
+                    modulePath = Encoding.UTF8.GetString(ro.Slice(8, length));
                 }
             }
 

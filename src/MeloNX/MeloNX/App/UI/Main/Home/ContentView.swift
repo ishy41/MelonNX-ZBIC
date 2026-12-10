@@ -219,8 +219,7 @@ struct ContentView: View {
                       let data = try? JSONEncoder().encode(ryujinx.games.map { GameScheme($0) }) else { return }
 
                 let encoded = data.base64urlEncodedString()
-                let scheme = url.scheme ?? "melonx"
-                if let returnURL = URL(string: "\(urlscheme)://\(scheme)?games=\(encoded)") {
+                if let returnURL = URL(string: "\(urlscheme)://melonx?games=\(encoded)") {
                     await UIApplication.shared.open(returnURL)
                     if !ryujinx.jitenabled {
                         exit(0)

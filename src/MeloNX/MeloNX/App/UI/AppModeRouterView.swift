@@ -24,7 +24,7 @@ struct AppModeRouterView: View {
                     .font(.system(size: 64))
                     .foregroundStyle(.blue)
 
-                Text("MeloNX")
+                Text("MeloNX ZBIC")
                     .font(.largeTitle)
                     .fontWeight(.bold)
 
